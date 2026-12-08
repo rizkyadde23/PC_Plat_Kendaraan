@@ -69,6 +69,8 @@ def render_result_panel(result: Dict[str, Any]) -> None:
     ocr_conf = float(ocr.get("confidence", 0.0) or 0.0)
     det_conf = float(det.get("confidence", 0.0) or 0.0)
     plate_valid = bool(ocr.get("plate_valid", False))
+    quality = ((result.get("meta") or {}).get("quality") or {})
+    quality_level = str(quality.get("level", "") or "")
 
     display_text = text_norm or "Tidak terbaca"
     badge = status_badge(status)
@@ -91,7 +93,7 @@ def render_result_panel(result: Dict[str, Any]) -> None:
         unsafe_allow_html=True,
     )
 
-    if text_norm and plate_valid:
+    if text_norm and plate_valid and quality_level != "clipped":
         st.caption("Teks yang ditampilkan adalah hasil OCR terpilih + normalisasi/validasi pola plat (bukan gabungan semua teks kecil).")
     elif text_norm and not plate_valid:
         st.caption("Teks ditampilkan dari kandidat OCR terbaik, tetapi format plat belum tervalidasi penuh.")
@@ -105,12 +107,18 @@ def render_result_panel(result: Dict[str, Any]) -> None:
     elif status not in {"ok"}:
         msg = (result.get("errors") or ["Terjadi kendala saat memproses gambar."])[0]
         st.error(f"Pemrosesan tidak berhasil: {msg}")
-    elif status == "ok" and text_norm and not plate_valid:
+    elif quality_level == "clipped":
+        st.warning("Plat menyentuh tepi gambar; hasil mungkin tidak lengkap. Gunakan foto yang menampilkan seluruh plat.")
+    elif quality_level == "uncertain" and text_norm:
         st.warning("Format hasil belum tervalidasi penuh (mis. karakter mirip seperti 4/L atau 0/8). Cek gambar/crop untuk kepastian.")
 
     for w in result.get("warnings", []):
-        if str(w).strip() and str(w) not in {"OCR tidak menghasilkan teks.", "OCR tidak menghasilkan teks plat yang valid."}:
-            st.info(str(w))
+        msg = str(w).strip()
+        if not msg or msg in {"OCR tidak menghasilkan teks.", "OCR tidak menghasilkan teks plat yang valid."}:
+            continue
+        if quality_level == "clipped" and "tepi gambar" in msg.lower():
+            continue
+        st.info(msg)
 
 
 def render_image_card(title: str, image: Any, caption: str = "") -> bool:

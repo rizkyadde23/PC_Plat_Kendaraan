@@ -60,6 +60,7 @@ def _base_config():
         "crop": {"strategy": "top_confidence", "padding_ratio": 0.05, "min_size": 1},
         "preprocessing": {"config_path": "configs/preprocessing.yaml", "default_variant": "original_crop"},
         "ocr": {"config_path": "configs/ocr.yaml"},
+        "ocr_fallback": {"enabled": False},
         "output": {"save_by_default": False, "dir": "outputs/predictions/pipeline"},
         "pipeline": {"device": "cpu"},
     }
@@ -123,3 +124,44 @@ def test_pipeline_selects_plate_candidate_and_normalizes_contextually(monkeypatc
     assert result.ocr["text_raw"] == "B 1L34 XYZ"
     # raw candidates are preserved for debugging
     assert len(result.ocr["candidates"]) >= 3
+
+
+class EdgeDetector:
+    """BBox menyentuh seluruh tepi gambar (kasus plat terpotong frame)."""
+
+    def predict(self, image, **kwargs):
+        h, w = image.shape[:2]
+        return [{"source": None, "image_shape": [h, w, 3], "detections": [
+            {"bbox_xyxy": [0.5, 4.0, float(w), float(h)], "confidence": 0.83, "class_id": 0, "class_name": "License-Plate"}
+        ]}]
+
+    @staticmethod
+    def annotate(image, detections):
+        return image.copy()
+
+
+class PrefixMissingOCR:
+    def read(self, image):
+        return {
+            "status": "ok",
+            "text_raw": "1545 CLL",
+            "confidence": 0.60,
+            "candidates": [{"text": "1545 CLL", "confidence": 0.60, "bbox": None}],
+            "filtered_candidates": [{"text": "1545 CLL", "confidence": 0.60, "bbox": None}],
+        }
+
+
+def test_pipeline_marks_clipped_plate_in_quality(monkeypatch):
+    import alpro.core.pipeline as pmod
+
+    monkeypatch.setattr(pmod, "PlateDetector", lambda *a, **k: EdgeDetector())
+    monkeypatch.setattr(pmod, "OCREngine", lambda *a, **k: PrefixMissingOCR())
+
+    pipe = PlateRecognitionPipeline(config=_base_config(), config_path="configs/pipeline.yaml")
+    img = np.full((427, 640, 3), 255, dtype=np.uint8)
+    result = pipe.process_image(img, variant="original_crop", return_images=False)
+
+    quality = result.meta.get("quality") or {}
+    assert quality.get("level") == "clipped"
+    assert quality.get("plate_may_be_clipped") is True
+    assert any("tepi" in w.lower() for w in result.warnings)

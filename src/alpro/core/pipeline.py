@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from alpro.config.settings import deep_merge, load_pipeline_config, load_yaml, resolve_path
+from alpro.core.quality import assess_result_quality
 from alpro.core.result import PipelineResult
 from alpro.detection.plate_detector import PlateDetector
 from alpro.preprocessing import ImageLoader, PlateCropper, ImagePreprocessor, PlateRectifier
@@ -396,6 +397,11 @@ class PlateRecognitionPipeline:
             res.warnings.append("OCR tidak menghasilkan teks plat yang valid.")
         if res.status == "ok" and not res.ocr.get("plate_valid", False):
             res.warnings.append("Hasil OCR belum lolos validasi pola plat; perlu cek manual.")
+
+        res.meta["quality"] = assess_result_quality(res.ocr, res.detections, res.image_shape)
+        if res.meta["quality"].get("level") == "clipped":
+            res.warnings.append("Plat menyentuh tepi gambar; sebagian karakter mungkin terpotong.")
+
         res.timings_ms = timings
         res.timings_ms["total"] = _now_ms() - t0
         res.meta["variant"] = variant_name
