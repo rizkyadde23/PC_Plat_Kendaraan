@@ -84,3 +84,11 @@ def test_normalizer_case3_ignores_date_sticker_and_recovers_suffix():
     r = n.normalize("B 889 08 27 SRHL")
     assert r.text_normalized == "B 889 SRH"
     assert r.applied_rules.get("plate_validation", {}).get("is_valid") is True
+
+
+def test_case2_partial_read_is_not_forced_valid():
+    # GT B 1545 CLL; OCR hanya dapat "1545 CLL". Tidak boleh ditebak jadi valid.
+    n = TextNormalizer()
+    r = n.normalize("1545 CLL")
+    assert r.text_normalized == "1545 CLL"
+    assert r.applied_rules.get("plate_validation", {}).get("is_valid") is False

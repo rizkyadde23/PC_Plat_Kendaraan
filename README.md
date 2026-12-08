@@ -264,6 +264,8 @@ Panduan: [`docs/m9_gt_ocr_verification_guide.md`](docs/m9_gt_ocr_verification_gu
 - **EasyOCR/torch lambat di CPU**: normal untuk CPU-first; gunakan gambar kecil/jelas dan pertimbangkan GPU bila tersedia.
 - **Plat tidak terdeteksi**: turunkan confidence threshold di Configuration, atau gunakan gambar yang lebih jelas.
 - **OCR kosong/salah baca**: coba preprocessing variant lain (`gray_clahe`, dll.), pastikan crop plat cukup jelas.
+- **Plat miring/rotasi**: pipeline mencoba deskew + beberapa attempt OCR (`ocr_fallback.max_attempts`, default 8) dan memilih hasil valid terbaik. Ini menambah waktu proses pada kasus sulit.
+- **Plat terpotong tepi foto**: hasil ditandai `clipped`/peringatan "perlu cek" dan **tidak dipaksa valid** (karakter tepi bisa hilang/keliru). Gunakan foto yang menampilkan seluruh plat.
 - **Streamlit tidak terbuka**: pastikan port 8501 tidak dipakai; jalankan `streamlit run app.py --server.port 8502`.
 
 ## Dokumentasi Proyek
