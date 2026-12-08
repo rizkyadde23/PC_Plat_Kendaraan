@@ -25,6 +25,15 @@ preprocessing:
 ocr:
   config_path: "configs/ocr.yaml"
 
+ocr_fallback:
+  enabled: true
+  max_attempts: 8          # batas keras jumlah panggilan OCR per gambar
+  early_stop_on_valid: true
+  upscale: 2.0
+  border_px: 12
+  sweep_angles: [-12, -6, 6, 12]
+  auto_deskew: true
+
 output:
   save_by_default: false
   dir: "outputs/predictions/pipeline"

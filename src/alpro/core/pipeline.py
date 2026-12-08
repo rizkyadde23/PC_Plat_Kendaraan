@@ -17,7 +17,7 @@ import numpy as np
 from alpro.config.settings import deep_merge, load_pipeline_config, load_yaml, resolve_path
 from alpro.core.result import PipelineResult
 from alpro.detection.plate_detector import PlateDetector
-from alpro.preprocessing import ImageLoader, PlateCropper, ImagePreprocessor
+from alpro.preprocessing import ImageLoader, PlateCropper, ImagePreprocessor, PlateRectifier
 from alpro.recognition import OCREngine, TextNormalizer
 
 
@@ -224,17 +224,29 @@ class PlateRecognitionPipeline:
         try:
             ocr = self._get_ocr()
             normalizer = self._get_normalizer()
+            fb = self.config.get("ocr_fallback", {}) or {}
+            fb_enabled = bool(fb.get("enabled", True))
+            max_attempts = int(fb.get("max_attempts", 8))
+            if max_attempts < 1:
+                max_attempts = 1
+            early_stop = bool(fb.get("early_stop_on_valid", True))
+            fb_upscale = float(fb.get("upscale", 2.0))
+            fb_border = int(fb.get("border_px", 12))
+            sweep_angles = fb.get("sweep_angles", [-12, -6, 6, 12]) or []
+            auto_deskew = bool(fb.get("auto_deskew", True))
 
-            def _prepare_ocr_image(img: np.ndarray, scale: float = 1.0, border: int = 0) -> np.ndarray:
+            def _prepare_ocr_image(img: np.ndarray, *, scale: float = 1.0, border: int = 0, rotate_deg: float = 0.0) -> np.ndarray:
                 out = img
                 if scale and scale != 1.0:
                     out = cv2.resize(out, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                if rotate_deg and abs(float(rotate_deg)) > 0.01:
+                    out = PlateRectifier.rotate(out, float(rotate_deg))
                 if border and border > 0:
                     # white border helps edge characters near crop boundary (e.g. leading 'B')
                     out = cv2.copyMakeBorder(out, border, border, border, border, cv2.BORDER_CONSTANT, value=(255, 255, 255))
                 return out
 
-            def _run_ocr_for_image(var_name: str, image_for_ocr: np.ndarray) -> Dict[str, Any]:
+            def _run_ocr_for_image(var_name: str, image_for_ocr: np.ndarray, *, rotate_deg: float = 0.0, scale: float = 1.0, border: int = 0) -> Dict[str, Any]:
                 ocr_local = ocr.read(image_for_ocr)
                 filtered_candidates = ocr_local.get("filtered_candidates", []) or []
                 raw_joined_filtered = " ".join(
@@ -272,16 +284,27 @@ class PlateRecognitionPipeline:
                     1 if payload["text_normalized"] else 0,
                     float(payload["confidence"]),
                 )
-                return {"payload": payload, "score": score}
+                attempt_meta = {
+                    "variant": var_name,
+                    "rotate_deg": float(rotate_deg),
+                    "scale": float(scale),
+                    "border": int(border),
+                    "status": payload["status"],
+                    "text_normalized": payload["text_normalized"],
+                    "plate_valid": payload["plate_valid"],
+                    "confidence": float(payload["confidence"]),
+                    "score": list(score),
+                }
+                return {"payload": payload, "score": score, "attempt": attempt_meta}
 
-            def _run_ocr_for_variant(var_name: str, steps_list: List[Dict[str, Any]], *, scale: float = 1.0, border: int = 0) -> Dict[str, Any]:
+            def _run_ocr_for_variant(var_name: str, steps_list: List[Dict[str, Any]], *, scale: float = 1.0, border: int = 0, rotate_deg: float = 0.0) -> Dict[str, Any]:
                 pre_local = ImagePreprocessor({"pipeline": {"steps": steps_list}})
                 pre_local_out = pre_local.process(chosen["crop"], return_intermediate=False, output_mode="bgr")
-                image_for_ocr = _prepare_ocr_image(pre_local_out.get("image"), scale=scale, border=border)
+                image_for_ocr = _prepare_ocr_image(pre_local_out.get("image"), scale=scale, border=border, rotate_deg=rotate_deg)
                 label = var_name
-                if scale != 1.0 or border:
-                    label = f"{var_name}@scale={scale:g},border={border}"
-                result_try = _run_ocr_for_image(label, image_for_ocr)
+                if scale != 1.0 or border or rotate_deg:
+                    label = f"{var_name}@scale={scale:g},border={border},rot={float(rotate_deg):g}"
+                result_try = _run_ocr_for_image(label, image_for_ocr, rotate_deg=rotate_deg, scale=scale, border=border)
                 result_try["payload"]["_base_variant"] = var_name
                 return result_try
 
@@ -289,49 +312,63 @@ class PlateRecognitionPipeline:
             primary_steps = steps
             primary = _run_ocr_for_variant(primary_variant, primary_steps)
             chosen_ocr = primary
-            attempts = [{
-                "variant": primary["payload"].get("_variant"),
-                "status": primary["payload"].get("status"),
-                "text_normalized": primary["payload"].get("text_normalized"),
-                "plate_valid": primary["payload"].get("plate_valid"),
-                "confidence": primary["payload"].get("confidence"),
-                "score": list(primary["score"]),
-            }]
+            attempts: List[Dict[str, Any]] = [primary["attempt"]]
 
-            need_fallback = not (primary["payload"].get("plate_valid") and primary["payload"].get("status") == "ok")
+            def _is_valid(payload: Dict[str, Any]) -> bool:
+                return bool(payload.get("plate_valid")) and str(payload.get("status")) == "ok"
+
+            need_fallback = fb_enabled and (not _is_valid(primary["payload"]))
             if need_fallback:
-                # try a small set of OCR-friendly variants + edge-friendly upscale/border
-                fallback_specs: List[Dict[str, Any]] = []
+                # (2) plain preprocessing variants
+                variant_specs: List[Dict[str, Any]] = []
                 for v in ["original_crop", "gray_clahe", "sharpen", "adaptive_threshold", "otsu_binary"]:
-                    if v != primary_variant:
-                        fallback_specs.append({"variant": v, "scale": 1.0, "border": 0})
-                # Extra attempts for missed edge characters (e.g., leading 'B' near crop edge)
-                for v in [primary_variant, "gray_clahe", "sharpen"]:
-                    fallback_specs.append({"variant": v, "scale": 2.0, "border": 12})
-                    fallback_specs.append({"variant": v, "scale": 2.0, "border": 24})
+                    variant_specs.append({"variant": v, "scale": 1.0, "border": 0, "rotate_deg": 0.0, "mode": "plain"})
+
+                # (3) auto deskew on upscale+border (primary crop base)
+                if auto_deskew:
+                    variant_specs.append({"variant": primary_variant, "scale": fb_upscale, "border": fb_border, "rotate_deg": 0.0, "mode": "deskew"})
+
+                # (4) fixed angle sweep on upscale+border with primary variant
+                for ang in sweep_angles:
+                    try:
+                        ang_f = float(ang)
+                    except Exception:
+                        continue
+                    variant_specs.append({"variant": primary_variant, "scale": fb_upscale, "border": fb_border, "rotate_deg": ang_f, "mode": "rotate"})
 
                 seen_specs = set()
-                for spec in fallback_specs:
-                    key = (spec["variant"], spec["scale"], spec["border"])
+                for spec in variant_specs:
+                    if len(attempts) >= max_attempts:
+                        break
+                    key = (spec["mode"], spec["variant"], float(spec["scale"]), int(spec["border"]), round(float(spec["rotate_deg"]), 2))
                     if key in seen_specs:
                         continue
                     seen_specs.add(key)
                     try:
-                        fv = spec["variant"]
+                        fv = str(spec["variant"])
                         fv_steps = self.get_variant_steps(fv)
-                        cand = _run_ocr_for_variant(fv, fv_steps, scale=float(spec["scale"]), border=int(spec["border"]))
-                        attempts.append({
-                            "variant": cand["payload"].get("_variant"),
-                            "status": cand["payload"].get("status"),
-                            "text_normalized": cand["payload"].get("text_normalized"),
-                            "plate_valid": cand["payload"].get("plate_valid"),
-                            "confidence": cand["payload"].get("confidence"),
-                            "score": list(cand["score"]),
-                        })
+                        if spec["mode"] == "deskew":
+                            pre_local = ImagePreprocessor({"pipeline": {"steps": fv_steps}})
+                            pre_local_out = pre_local.process(chosen["crop"], return_intermediate=False, output_mode="bgr")
+                            deskewed = PlateRectifier.deskew(pre_local_out.get("image"))
+                            deskew_img = deskewed.get("image")
+                            deskew_angle = float(deskewed.get("angle", 0.0) or 0.0)
+                            image_for_ocr = _prepare_ocr_image(deskew_img, scale=float(spec["scale"]), border=int(spec["border"]), rotate_deg=0.0)
+                            label = f"{fv}@deskew,scale={float(spec['scale']):g},border={int(spec['border'])},rot={deskew_angle:g}"
+                            cand = _run_ocr_for_image(label, image_for_ocr, rotate_deg=deskew_angle, scale=float(spec["scale"]), border=int(spec["border"]))
+                            cand["payload"]["_base_variant"] = fv
+                        else:
+                            cand = _run_ocr_for_variant(
+                                fv,
+                                fv_steps,
+                                scale=float(spec["scale"]),
+                                border=int(spec["border"]),
+                                rotate_deg=float(spec["rotate_deg"]),
+                            )
+                        attempts.append(cand["attempt"])
                         if cand["score"] > chosen_ocr["score"]:
                             chosen_ocr = cand
-                        # stop early on first valid plate result
-                        if cand["payload"].get("plate_valid") and cand["payload"].get("status") == "ok":
+                        if early_stop and _is_valid(cand["payload"]):
                             break
                     except Exception:
                         continue
