@@ -13,7 +13,10 @@ engine:
   decoder: null
   beamWidth: 5
   batch_size: 1
-  min_confidence: 0.0 # simpan semua kandidat; filter dilakukan di analisis/report
+  min_confidence: 0.15 # buang kandidat noise sangat lemah; raw candidates tetap disimpan
+  allowlist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -"
+  min_candidate_height_ratio: 0.18
+  min_candidate_area_ratio: 0.01
 
 normalization:
   uppercase: true
@@ -22,10 +25,40 @@ normalization:
   # Karakter yang dipertahankan setelah normalisasi (regex class body)
   allowed_pattern: "[A-Z0-9 -]"
   replace_non_allowed_with: "" # hapus karakter non-allowed
-  # Koreksi spekulatif O/0, I/1, B/8: DEFAULT OFF (7.4A)
+  # Koreksi spekulatif global: tetap OFF (lebih aman). Koreksi kontekstual dipakai di bawah.
   char_substitution:
     enabled: false
     map: {}
+  contextual_correction:
+    enabled: true
+    # dipakai untuk token angka (posisi nomor plat)
+    digit_map:
+      O: "0"
+      D: "0"
+      Q: "0"
+      I: "1"
+      L: "1"
+      B: "8"
+      S: "5"
+      Z: "2"
+      G: "6"
+    # dipakai untuk token huruf (prefix/suffix plat)
+    letter_map:
+      "0": "O"
+      "1": "I"
+      "8": "B"
+      "5": "S"
+      "2": "Z"
+      "6": "G"
+  candidate_selection:
+    enabled: true
+    max_candidates: 30
+    prefer_plate_like: true
+  format_validation:
+    enabled: true
+    allow_space_optional: true
+    patterns:
+      - "^[A-Z]{1,2}\\s?\\d{1,4}\\s?[A-Z]{1,3}$"
 
 evaluation:
   # Kuantitatif hanya dihitung jika GT valid terverifikasi

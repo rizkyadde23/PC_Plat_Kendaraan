@@ -235,10 +235,20 @@ if result is not None:
         d2.metric("Detect", f"{float(timings.get('detect_ms', 0)):.0f} ms")
         d3.metric("OCR", f"{float(timings.get('ocr_ms', 0)):.0f} ms")
         d4.metric("Status", str(result_dict.get("status", "-")))
+        ocr = result_dict.get("ocr") or {}
+        st.markdown("**OCR (debug)**")
+        st.json({
+            "text_raw_selected": ocr.get("text_raw"),
+            "text_raw_joined_filtered": ocr.get("text_raw_joined_filtered"),
+            "text_raw_engine": ocr.get("text_raw_engine"),
+            "text_normalized": ocr.get("text_normalized"),
+            "plate_valid": ocr.get("plate_valid"),
+            "confidence": ocr.get("confidence"),
+        })
         st.markdown("**Detections**")
         st.json(result_dict.get("detections", []))
-        st.markdown("**OCR Candidates**")
-        st.json((result_dict.get("ocr") or {}).get("candidates", []))
+        st.markdown("**OCR Candidates (raw)**")
+        st.json(ocr.get("candidates", []))
 
     # Save option
     if bool(cfg.get("ui", {}).get("allow_save", True)):

@@ -34,6 +34,26 @@ class FakeOCR:
         }
 
 
+class NoisyOCR:
+    def read(self, image):
+        # Simulates small/noisy texts around plate and a misread character in number segment.
+        return {
+            "status": "ok",
+            "text_raw": "id b 1l34 xyz 07 25",
+            "confidence": 0.55,
+            "candidates": [
+                {"text": "ID", "confidence": 0.95, "bbox": [[2, 2], [20, 2], [20, 10], [2, 10]]},
+                {"text": "B 1L34 XYZ", "confidence": 0.82, "bbox": [[10, 20], [180, 20], [180, 60], [10, 60]]},
+                {"text": "07.25", "confidence": 0.93, "bbox": [[150, 70], [190, 70], [190, 85], [150, 85]]},
+            ],
+            "filtered_candidates": [
+                {"text": "ID", "confidence": 0.95, "bbox": [[2, 2], [20, 2], [20, 10], [2, 10]]},
+                {"text": "B 1L34 XYZ", "confidence": 0.82, "bbox": [[10, 20], [180, 20], [180, 60], [10, 60]]},
+                {"text": "07.25", "confidence": 0.93, "bbox": [[150, 70], [190, 70], [190, 85], [150, 85]]},
+            ],
+        }
+
+
 def _base_config():
     return {
         "detector": {"weights": "dummy.pt", "device": "cpu", "conf": 0.25, "iou": 0.45, "imgsz": 640, "max_det": 10},
@@ -57,8 +77,10 @@ def test_pipeline_end_to_end_mocked(monkeypatch):
     result = pipe.process_image(img, variant="original_crop", return_images=True)
 
     assert result.status == "ok"
-    assert result.ocr["text_raw"] == "b 1234 xyz"
+    # engine raw is preserved; text_raw is the selected plate-focused candidate
+    assert result.ocr["text_raw_engine"] == "b 1234 xyz"
     assert result.ocr["text_normalized"] == "B 1234 XYZ"
+    assert result.ocr["plate_valid"] is True
     assert result.selected_detection is not None
     assert isinstance(result.crop.get("image"), np.ndarray)
     assert isinstance(result.preprocessing.get("image"), np.ndarray)
@@ -84,3 +106,20 @@ def test_pipeline_no_detection_mocked(monkeypatch):
     result = pipe.process_image(img)
     assert result.status == "no_detection"
     assert result.ocr is None
+
+
+def test_pipeline_selects_plate_candidate_and_normalizes_contextually(monkeypatch):
+    import alpro.core.pipeline as pmod
+
+    monkeypatch.setattr(pmod, "PlateDetector", lambda *args, **kwargs: FakeDetector())
+    monkeypatch.setattr(pmod, "OCREngine", lambda *args, **kwargs: NoisyOCR())
+
+    pipe = PlateRecognitionPipeline(config=_base_config(), config_path="configs/pipeline.yaml")
+    img = np.full((120, 240, 3), 255, dtype=np.uint8)
+    result = pipe.process_image(img, variant="original_crop", return_images=False)
+
+    assert result.status == "ok"
+    assert result.ocr["text_normalized"] == "B 1434 XYZ"
+    assert result.ocr["text_raw"] == "B 1L34 XYZ"
+    # raw candidates are preserved for debugging
+    assert len(result.ocr["candidates"]) >= 3

@@ -68,8 +68,9 @@ def render_result_panel(result: Dict[str, Any]) -> None:
     text_raw = str(ocr.get("text_raw", "")).strip()
     ocr_conf = float(ocr.get("confidence", 0.0) or 0.0)
     det_conf = float(det.get("confidence", 0.0) or 0.0)
+    plate_valid = bool(ocr.get("plate_valid", False))
 
-    display_text = text_norm or text_raw or "Tidak terbaca"
+    display_text = text_norm or "Tidak terbaca"
     badge = status_badge(status)
     ocr_status = status_label(str(ocr.get("status", status)))
 
@@ -90,19 +91,25 @@ def render_result_panel(result: Dict[str, Any]) -> None:
         unsafe_allow_html=True,
     )
 
-    if text_norm or text_raw:
-        st.caption("Teks normalisasi digunakan sebagai hasil utama; teks mentah OCR ditampilkan di detail.")
+    if text_norm and plate_valid:
+        st.caption("Teks yang ditampilkan adalah hasil OCR terpilih + normalisasi/validasi pola plat (bukan gabungan semua teks kecil).")
+    elif text_norm and not plate_valid:
+        st.caption("Teks ditampilkan dari kandidat OCR terbaik, tetapi format plat belum tervalidasi penuh.")
+    elif text_raw:
+        st.caption("OCR mendeteksi teks, tetapi belum ada hasil plat yang lolos normalisasi/validasi.")
 
     if status == "no_detection":
         st.warning("Plat nomor tidak terdeteksi pada gambar ini. Coba gunakan gambar yang lebih jelas, atau sesuaikan confidence threshold di Configuration.")
     elif status == "empty_ocr":
-        st.warning("Plat terdeteksi, tetapi OCR belum menghasilkan teks yang jelas. Coba ubah mode preprocessing atau gunakan gambar dengan pencahayaan lebih baik.")
+        st.warning("Plat terdeteksi, tetapi OCR belum menghasilkan teks plat yang valid. Coba ubah mode preprocessing atau gunakan gambar lebih jelas.")
     elif status not in {"ok"}:
         msg = (result.get("errors") or ["Terjadi kendala saat memproses gambar."])[0]
         st.error(f"Pemrosesan tidak berhasil: {msg}")
+    elif status == "ok" and text_norm and not plate_valid:
+        st.warning("Format hasil belum tervalidasi penuh (mis. karakter mirip seperti 4/L atau 0/8). Cek gambar/crop untuk kepastian.")
 
     for w in result.get("warnings", []):
-        if str(w).strip() and str(w) not in {"OCR tidak menghasilkan teks."}:
+        if str(w).strip() and str(w) not in {"OCR tidak menghasilkan teks.", "OCR tidak menghasilkan teks plat yang valid."}:
             st.info(str(w))
 
 

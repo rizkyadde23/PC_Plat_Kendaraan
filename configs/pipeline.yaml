@@ -14,7 +14,7 @@ detector:
 
 crop:
   strategy: "top_confidence" # top_confidence | all (all dicatat; UI default top_confidence)
-  padding_ratio: 0.05
+  padding_ratio: 0.03
   min_size: 8
 
 preprocessing:

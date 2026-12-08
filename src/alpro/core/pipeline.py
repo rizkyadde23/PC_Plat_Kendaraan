@@ -92,6 +92,9 @@ class PlateRecognitionPipeline:
                 beamWidth=int(eng.get("beamWidth", 5)),
                 batch_size=int(eng.get("batch_size", 1)),
                 min_confidence=float(eng.get("min_confidence", 0.0)),
+                allowlist=eng.get("allowlist", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -"),
+                min_candidate_height_ratio=float(eng.get("min_candidate_height_ratio", 0.18)),
+                min_candidate_area_ratio=float(eng.get("min_candidate_area_ratio", 0.01)),
             )
             self._normalizer_cfg = ocr_cfg.get("normalization", {}) if isinstance(ocr_cfg.get("normalization"), dict) else {}
         return self._ocr
@@ -216,22 +219,133 @@ class PlateRecognitionPipeline:
             return res
         timings["preprocess_ms"] = _now_ms() - t
 
-        # 5) OCR + normalize
+        # 5) OCR + normalize (with safe multi-variant fallback when result is weak/invalid)
         t = _now_ms()
         try:
             ocr = self._get_ocr()
             normalizer = self._get_normalizer()
-            ocr_out = ocr.read(pre_image)
-            norm_out = normalizer.normalize(ocr_out.get("text_raw", ""))
-            res.ocr = {
-                "status": ocr_out.get("status"),
-                "text_raw": ocr_out.get("text_raw", ""),
-                "text_normalized": norm_out.text_normalized,
-                "confidence": float(ocr_out.get("confidence", 0.0) or 0.0),
-                "candidates": ocr_out.get("filtered_candidates", ocr_out.get("candidates", [])),
-                "normalization_rules": norm_out.applied_rules,
-                "error": ocr_out.get("error"),
-            }
+
+            def _prepare_ocr_image(img: np.ndarray, scale: float = 1.0, border: int = 0) -> np.ndarray:
+                out = img
+                if scale and scale != 1.0:
+                    out = cv2.resize(out, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                if border and border > 0:
+                    # white border helps edge characters near crop boundary (e.g. leading 'B')
+                    out = cv2.copyMakeBorder(out, border, border, border, border, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                return out
+
+            def _run_ocr_for_image(var_name: str, image_for_ocr: np.ndarray) -> Dict[str, Any]:
+                ocr_local = ocr.read(image_for_ocr)
+                filtered_candidates = ocr_local.get("filtered_candidates", []) or []
+                raw_joined_filtered = " ".join(
+                    str(c.get("text", "")).strip() for c in filtered_candidates if str(c.get("text", "")).strip()
+                ).strip()
+                raw_for_norm = raw_joined_filtered or str(ocr_local.get("text_raw", "") or "")
+                norm_local = normalizer.normalize(raw_for_norm)
+                ocr_status_local = str(ocr_local.get("status", "unknown"))
+                final_text_local = norm_local.text_normalized
+                if ocr_status_local == "ok" and not final_text_local:
+                    ocr_status_local = "empty_ocr"
+                selected_raw_local = (
+                    (norm_local.applied_rules.get("candidate_selection") or {}).get("selected_from")
+                    or (norm_local.applied_rules.get("candidate_selection") or {}).get("selected_candidate")
+                    or raw_for_norm
+                )
+                payload = {
+                    "status": ocr_status_local,
+                    "text_raw": selected_raw_local,
+                    "text_raw_joined_filtered": raw_joined_filtered,
+                    "text_raw_engine": ocr_local.get("text_raw", ""),
+                    "text_normalized": final_text_local,
+                    "confidence": float(ocr_local.get("confidence", 0.0) or 0.0),
+                    "candidates": ocr_local.get("candidates", []),
+                    "filtered_candidates": filtered_candidates,
+                    "normalization_rules": norm_local.applied_rules,
+                    "plate_valid": bool((norm_local.applied_rules.get("plate_validation") or {}).get("is_valid", False)),
+                    "error": ocr_local.get("error"),
+                    "_variant": var_name,
+                }
+                # scoring: valid plate > has text > confidence
+                score = (
+                    1 if payload["plate_valid"] else 0,
+                    1 if payload["status"] == "ok" and payload["text_normalized"] else 0,
+                    1 if payload["text_normalized"] else 0,
+                    float(payload["confidence"]),
+                )
+                return {"payload": payload, "score": score}
+
+            def _run_ocr_for_variant(var_name: str, steps_list: List[Dict[str, Any]], *, scale: float = 1.0, border: int = 0) -> Dict[str, Any]:
+                pre_local = ImagePreprocessor({"pipeline": {"steps": steps_list}})
+                pre_local_out = pre_local.process(chosen["crop"], return_intermediate=False, output_mode="bgr")
+                image_for_ocr = _prepare_ocr_image(pre_local_out.get("image"), scale=scale, border=border)
+                label = var_name
+                if scale != 1.0 or border:
+                    label = f"{var_name}@scale={scale:g},border={border}"
+                result_try = _run_ocr_for_image(label, image_for_ocr)
+                result_try["payload"]["_base_variant"] = var_name
+                return result_try
+
+            primary_variant = variant_name
+            primary_steps = steps
+            primary = _run_ocr_for_variant(primary_variant, primary_steps)
+            chosen_ocr = primary
+            attempts = [{
+                "variant": primary["payload"].get("_variant"),
+                "status": primary["payload"].get("status"),
+                "text_normalized": primary["payload"].get("text_normalized"),
+                "plate_valid": primary["payload"].get("plate_valid"),
+                "confidence": primary["payload"].get("confidence"),
+                "score": list(primary["score"]),
+            }]
+
+            need_fallback = not (primary["payload"].get("plate_valid") and primary["payload"].get("status") == "ok")
+            if need_fallback:
+                # try a small set of OCR-friendly variants + edge-friendly upscale/border
+                fallback_specs: List[Dict[str, Any]] = []
+                for v in ["original_crop", "gray_clahe", "sharpen", "adaptive_threshold", "otsu_binary"]:
+                    if v != primary_variant:
+                        fallback_specs.append({"variant": v, "scale": 1.0, "border": 0})
+                # Extra attempts for missed edge characters (e.g., leading 'B' near crop edge)
+                for v in [primary_variant, "gray_clahe", "sharpen"]:
+                    fallback_specs.append({"variant": v, "scale": 2.0, "border": 12})
+                    fallback_specs.append({"variant": v, "scale": 2.0, "border": 24})
+
+                seen_specs = set()
+                for spec in fallback_specs:
+                    key = (spec["variant"], spec["scale"], spec["border"])
+                    if key in seen_specs:
+                        continue
+                    seen_specs.add(key)
+                    try:
+                        fv = spec["variant"]
+                        fv_steps = self.get_variant_steps(fv)
+                        cand = _run_ocr_for_variant(fv, fv_steps, scale=float(spec["scale"]), border=int(spec["border"]))
+                        attempts.append({
+                            "variant": cand["payload"].get("_variant"),
+                            "status": cand["payload"].get("status"),
+                            "text_normalized": cand["payload"].get("text_normalized"),
+                            "plate_valid": cand["payload"].get("plate_valid"),
+                            "confidence": cand["payload"].get("confidence"),
+                            "score": list(cand["score"]),
+                        })
+                        if cand["score"] > chosen_ocr["score"]:
+                            chosen_ocr = cand
+                        # stop early on first valid plate result
+                        if cand["payload"].get("plate_valid") and cand["payload"].get("status") == "ok":
+                            break
+                    except Exception:
+                        continue
+
+            ocr_payload = chosen_ocr["payload"]
+            ocr_payload["attempts"] = attempts
+            ocr_payload["selected_variant"] = ocr_payload.pop("_variant", primary_variant)
+            res.ocr = ocr_payload
+            # Keep preprocessing metadata aligned with selected OCR variant for traceability
+            if res.preprocessing is None:
+                res.preprocessing = {"variant": ocr_payload.get("_base_variant", ocr_payload["selected_variant"]), "steps": []}
+            else:
+                res.preprocessing["variant"] = ocr_payload.get("_base_variant", ocr_payload["selected_variant"])
+            res.meta["ocr_selected_variant"] = ocr_payload["selected_variant"]
         except Exception as e:
             res.status = "ocr_error"
             res.errors.append(f"ocr: {e}")
@@ -242,7 +356,9 @@ class PlateRecognitionPipeline:
 
         res.status = "ok" if res.ocr.get("status") == "ok" else str(res.ocr.get("status", "ok"))
         if res.status == "empty_ocr":
-            res.warnings.append("OCR tidak menghasilkan teks.")
+            res.warnings.append("OCR tidak menghasilkan teks plat yang valid.")
+        if res.status == "ok" and not res.ocr.get("plate_valid", False):
+            res.warnings.append("Hasil OCR belum lolos validasi pola plat; perlu cek manual.")
         res.timings_ms = timings
         res.timings_ms["total"] = _now_ms() - t0
         res.meta["variant"] = variant_name
