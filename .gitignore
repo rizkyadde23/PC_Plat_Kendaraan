@@ -126,3 +126,6 @@ Desktop.ini
 # STREAMLIT
 # ==========================================
 .streamlit/cache/
+
+# Superpowers local workspace
+.superpowers/
