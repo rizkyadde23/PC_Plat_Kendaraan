@@ -33,6 +33,13 @@ def test_invalid_ocr_with_edge_touching_bbox_is_clipped():
     assert q["reasons"]
 
 
+def test_valid_but_edge_touching_is_clipped_not_valid():
+    # Real case: right side of plate cut by photo frame can still produce a format-valid but incomplete read.
+    q = assess_result_quality(_ocr("B 1545 CL", True), [{"bbox_xyxy": EDGE_BBOX}], IMAGE_SHAPE)
+    assert q["level"] == "clipped"
+    assert q["plate_may_be_clipped"] is True
+
+
 def test_invalid_ocr_inside_frame_is_uncertain():
     q = assess_result_quality(_ocr("1545 CLL", False), [{"bbox_xyxy": INSIDE_BBOX}], IMAGE_SHAPE)
     assert q["level"] == "uncertain"

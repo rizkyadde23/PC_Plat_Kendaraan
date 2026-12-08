@@ -74,21 +74,23 @@ def assess_result_quality(
             "touching_sides": [],
         }
 
-    if plate_valid and text:
-        return {
-            "level": "valid",
-            "reasons": [],
-            "plate_may_be_clipped": False,
-            "touching_sides": [],
-        }
-
     touching_sides = _touching_sides(detections or [], image_shape, float(edge_tolerance_px))
+
+    # Clipped takes precedence: a format-valid string can still be missing edge chars.
     if touching_sides and (text or status in {"ok", "empty_ocr"}):
         return {
             "level": "clipped",
             "reasons": ["Plat menyentuh tepi gambar; sebagian karakter mungkin terpotong."],
             "plate_may_be_clipped": True,
             "touching_sides": touching_sides,
+        }
+
+    if plate_valid and text:
+        return {
+            "level": "valid",
+            "reasons": [],
+            "plate_may_be_clipped": False,
+            "touching_sides": [],
         }
 
     if text:

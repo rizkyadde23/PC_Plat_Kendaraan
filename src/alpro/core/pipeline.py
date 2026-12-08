@@ -398,8 +398,12 @@ class PlateRecognitionPipeline:
         if res.status == "ok" and not res.ocr.get("plate_valid", False):
             res.warnings.append("Hasil OCR belum lolos validasi pola plat; perlu cek manual.")
 
-        res.meta["quality"] = assess_result_quality(res.ocr, res.detections, res.image_shape)
+        det_for_quality = [res.selected_detection] if isinstance(res.selected_detection, dict) else res.detections
+        res.meta["quality"] = assess_result_quality(res.ocr, det_for_quality, res.image_shape)
         if res.meta["quality"].get("level") == "clipped":
+            # Do not present clipped-frame reads as validated; edge chars may be missing/hallucinated.
+            if isinstance(res.ocr, dict):
+                res.ocr["plate_valid"] = False
             res.warnings.append("Plat menyentuh tepi gambar; sebagian karakter mungkin terpotong.")
 
         res.timings_ms = timings
