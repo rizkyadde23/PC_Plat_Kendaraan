@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -119,6 +119,58 @@ def render_result_panel(result: Dict[str, Any]) -> None:
         if quality_level == "clipped" and "tepi gambar" in msg.lower():
             continue
         st.info(msg)
+
+
+def render_pipeline_flow(result: Optional[object] = None) -> None:
+    """Render a horizontal pipeline diagram showing the ALPRO plate recognition steps.
+
+    Steps (1–6):
+        1. Muat Gambar / Upload
+        2. Deteksi Plat / YOLO
+        3. Crop Plat / Padding & Rectify
+        4. Preprocessing / OpenCV
+        5. OCR + Normalisasi / EasyOCR
+        6. Hasil / Output
+
+    Markers turn green when the pipeline completes successfully
+    (result.status == "ok"); otherwise they remain neutral gray.
+    """
+    has_ok = bool(result and getattr(result, "status", None) == "ok")
+    steps: List[Tuple[str, str]] = [
+        ("Muat Gambar", "Upload gambar"),
+        ("Deteksi Plat", "YOLO detection"),
+        ("Crop Plat", "Padding & rectify"),
+        ("Preprocessing", "OpenCV variants"),
+        ("OCR + Normalisasi", "EasyOCR + format"),
+        ("Hasil", "Recognition output"),
+    ]
+
+    marker_color = "#2563eb" if has_ok else "#e2e8f0"
+
+    pipeline_items = ""
+    for i, (label, desc) in enumerate(steps, start=1):
+        pipeline_items += f"""
+        <li class="alpro-pipeline-step">
+          <div class="alpro-pipeline-marker" style="background-color: {marker_color};">{i}</div>
+          <div>
+            <div class="alpro-pipeline-step-label">{label}</div>
+            <div class="alpro-pipeline-step-desc">{desc}</div>
+          </div>
+        </li>"""
+
+    track_html = f"""
+    <section class="alpro-pipeline" aria-label="Grafis proses pipeline ALPRO">
+      <header class="alpro-pipeline-head">
+        <div class="alpro-pipeline-kicker">Pipeline Proses</div>
+        <h4>Dari gambar ke nomor plat</h4>
+        <p>Setiap gambar melewati deteksi, crop, preprocessing, OCR, dan normalisasi sebelum hasil ditampilkan.</p>
+      </header>
+      <ol class="alpro-pipeline-track">
+        {pipeline_items}
+      </ol>
+    </section>"""
+
+    st.html(track_html)
 
 
 def render_image_card(title: str, image: Any, caption: str = "") -> bool:

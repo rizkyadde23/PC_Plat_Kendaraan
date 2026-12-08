@@ -390,6 +390,50 @@ class TextNormalizer:
         length_score = -abs(7 - alnum_len)
         return (plate_like, structure, length_score, completeness)
 
+    @staticmethod
+    def _max_digit_run(token: str) -> int:
+        best = 0
+        current = 0
+        for ch in token:
+            if ch.isdigit():
+                current += 1
+                best = max(best, current)
+            else:
+                current = 0
+        return best
+
+    def _candidate_number_token(self, candidate: str) -> Optional[str]:
+        tokens = self._tokenize(candidate)
+        # kandidat yang hanya terdiri dari pasangan 2-digit di akhir (sticker/expiry)
+        # sebaik diabaikan jika ada kandidat yang lebih lengkap
+        n = len(tokens)
+        # jika kandidat 3 token dan token terakhir 2-digit, kemungkinan sticker -> abaikan
+        if n == 3 and tokens[-1].isdigit() and len(tokens[-1]) == 2:
+            # tetap boleh diproses, tapi skor akan rendah karena structure check
+            pass
+        num_candidates = [i for i, tok in enumerate(tokens) if tok.isdigit() and 1 <= len(tok) <= 4]
+        if not num_candidates:
+            num_candidates = [i for i, tok in enumerate(tokens) if self._mostly_digits(tok) and 1 <= len(tok) <= 4]
+        if not num_candidates:
+            return None
+
+        def _num_score(i: int):
+            tok = tokens[i]
+            pure = 1 if tok.isdigit() else 0
+            # penalize jika token digit di posisi akhir (sticker) dan nilai <= 12 (bulan/tahun)
+            penalty = 0
+            if n >= 3 and i >= n - 2 and tok.isdigit() and len(tok) <= 4:
+                # nilai 01-12 terlihat bulan, penalize
+                try:
+                    val = int(tok)
+                    if 1 <= val <= 12:
+                        penalty = 99
+                except ValueError:
+                    pass
+            return (pure - penalty, len(tok), -abs(i - 1))
+
+        return tokens[max(num_candidates, key=_num_score)]
+
     def _select_candidate(self, cleaned_text: str) -> Tuple[str, Dict[str, Any]]:
         sel_cfg = self.config.get("candidate_selection", {}) or {}
         if not bool(sel_cfg.get("enabled", True)):
@@ -426,9 +470,25 @@ class TextNormalizer:
         max_candidates = int(sel_cfg.get("max_candidates", 40))
         uniq = uniq[:max_candidates]
 
+        max_digit_run = max([self._max_digit_run(t) for t in raw_tokens] + [0])
+        # Account for adjacent 2-digit date/expiry sticker pairs (e.g., 07 25 -> combined 4-digit run)
+        effective_max = max_digit_run
+        for i in range(len(raw_tokens) - 1):
+            if raw_tokens[i].isdigit() and raw_tokens[i + 1].isdigit() and len(raw_tokens[i]) == 2 and len(raw_tokens[i + 1]) == 2:
+                effective_max = max(effective_max, 4)
+                break
+
         scored = []
         for c in uniq:
             norm_c, meta = self._normalize_plate_candidate(c)
+
+            # Anti-hallucination guard: if OCR found a 3-4 digit run (e.g. 2071 or 07 25 expiry pair),
+            # do not allow a candidate whose normalized numeric core has a shorter digit run (specifically <= 2)
+            norm_core_token = self._candidate_number_token(norm_c)
+            norm_core_run = self._max_digit_run(norm_core_token) if norm_core_token else 0
+            if effective_max >= 3 and norm_core_run < effective_max and norm_core_run <= 2:
+                continue
+
             # also try suffix-trim repair (e.g. SRHL -> SRH) when nearly valid
             repaired = self._repair_candidate(norm_c)
             if repaired != norm_c:

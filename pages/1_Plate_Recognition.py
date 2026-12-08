@@ -19,7 +19,7 @@ if str(SRC_DIR) not in sys.path:
 
 from alpro.core.pipeline import PlateRecognitionPipeline  # noqa: E402
 from alpro.core.result import PipelineResult  # noqa: E402
-from ui.components import render_preprocessing_steps, render_result_panel  # noqa: E402
+from ui.components import render_image_card, render_preprocessing_steps, render_pipeline_flow, render_result_panel  # noqa: E402
 from ui.dialogs import configuration_dialog  # noqa: E402
 from ui.state import get_config, init_config_state  # noqa: E402
 from ui.styles import inject_css, section_head  # noqa: E402
@@ -97,6 +97,9 @@ section_head(
     "Plate Recognition",
     "Unggah gambar kendaraan untuk mendeteksi plat nomor dan membaca teksnya melalui pipeline YOLO, OpenCV, dan EasyOCR.",
 )
+
+# Pipeline process graphic
+render_pipeline_flow()
 
 # Upload + action
 upload_col, info_col = st.columns([1.4, 1], gap="large")

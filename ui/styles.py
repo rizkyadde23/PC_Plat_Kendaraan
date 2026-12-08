@@ -485,6 +485,86 @@ div[role="dialog"] > div { background: #fff; }
   padding: 1rem;
 }
 
+/* Pipeline process graphic */
+.alpro-pipeline {
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border: 1px solid var(--alpro-border);
+  border-radius: var(--alpro-radius);
+  padding: 1.25rem 1.25rem 1rem 1.25rem;
+  margin-bottom: 1.25rem;
+  box-shadow: var(--alpro-shadow);
+}
+.alpro-pipeline-head { margin-bottom: 1rem; }
+.alpro-pipeline-kicker {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--alpro-primary);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  margin-bottom: 0.2rem;
+}
+.alpro-pipeline-head h4 {
+  margin: 0 0 0.2rem 0 !important;
+  font-size: 1.05rem !important;
+  font-weight: 700 !important;
+}
+.alpro-pipeline-head p {
+  margin: 0;
+  color: var(--alpro-muted);
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+.alpro-pipeline-track {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.6rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  align-items: stretch;
+}
+.alpro-pipeline-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.85rem 0.75rem;
+  background: #fff;
+  border: 1px solid var(--alpro-border);
+  border-radius: 12px;
+  min-width: 0;
+}
+.alpro-pipeline-marker {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--alpro-primary);
+  color: #1d4ed8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  font-weight: 800;
+  flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.2);
+}
+.alpro-pipeline-step-label {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--alpro-text);
+  line-height: 1.3;
+}
+.alpro-pipeline-step-desc {
+  font-size: 0.74rem;
+  color: var(--alpro-muted);
+  line-height: 1.4;
+  margin-top: 0.15rem;
+}
+.alpro-pipeline-arrow {
+  display: none; /* hidden on desktop grid; shown via connector on wide layouts */
+}
+
 /* Small helpers */
 .alpro-divider { height: 1px; background: var(--alpro-border); margin: 1.25rem 0; }
 .alpro-muted-text { color: var(--alpro-muted); font-size: var(--fs-small); line-height: 1.65; }
@@ -493,11 +573,13 @@ div[role="dialog"] > div { background: #fff; }
 /* Responsive */
 @media (max-width: 900px) {
   .alpro-result-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .alpro-pipeline-track { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 768px) {
   .block-container { padding-left: 1rem; padding-right: 1rem; padding-top: 4.5rem !important; }
   .alpro-hero { padding-top: 0.5rem; }
   .alpro-result-panel { padding: 1.2rem; }
+  .alpro-pipeline-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>
 """,
